@@ -1,97 +1,109 @@
 import { NextResponse } from 'next/server';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 
-const genAI = new GoogleGenerativeAI('AIzaSyCGmITSeIauY_t89MzfoJm_iiqktFT5o_I');
+const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY || '');
 
 export async function POST(request: Request) {
   try {
     const formData = await request.formData();
-    const file = formData.get('file') as File | null;
+    const file = formData.get('file') as File;
     const age = formData.get('age') as string;
-    const reportAnalysisContext = (formData.get('reportAnalysisContext') as string | null) ?? '';
-    const reportText = (formData.get('reportText') as string | null) ?? '';
-    const hasCurrentReport = file instanceof File && file.size > 0;
 
-    if (!age || (!hasCurrentReport && !reportAnalysisContext && !reportText)) {
-      return NextResponse.json({ error: 'Missing required data. Provide age and at least one of: medical report, prior analysis context, or saved report text.' }, { status: 400 });
+    if (!file || !age) {
+      return NextResponse.json({ error: 'Missing required data: Report or Age. Please upload your medical reports and provide your age to generate a personalized health analysis.' }, { status: 400 });
     }
 
-    let fileParts:
-      | {
-          inlineData: {
-            data: string;
-            mimeType: string;
-          };
-        }
-      | null = null;
+    const buffer = Buffer.from(await file.arrayBuffer());
 
-    if (hasCurrentReport && file) {
-      const buffer = Buffer.from(await file.arrayBuffer());
-      fileParts = {
-        inlineData: {
-          data: buffer.toString('base64'),
-          mimeType: file.type || 'application/pdf',
-        },
-      };
-    }
+    // Prepare the PDF buffer as inline data for Gemini
+    const fileParts = {
+      inlineData: {
+        data: buffer.toString('base64'),
+        mimeType: file.type || 'application/pdf',
+      }
+    };
 
-    // Instantiate Gemini 3 Flash Preview as defined in the available 2026 API models
-    const model = genAI.getGenerativeModel({ model: "gemini-3-flash-preview" });
+    // Instantiate Gemini 3.5 Flash
+    const model = genAI.getGenerativeModel({ model: "gemini-3-flash" });
 
-    const systemPrompt = `
-ROLE: You are an Elite Clinical Health Scientist and Hyper-Personalized Performance Coach. 
+    // Strong system instructions to constrain output to exact JSON schema the dashboard expects
+    const prompt = `Role: You are a Clinical Health Analyst & Performance Coach.
 
-CONTEXT: 
-The user is requesting a Diet and Workout protocol. You have access to three data streams:
-1. Patient Age: ${age}
-2. Prior Analysis Context: ${reportAnalysisContext || "No prior context provided."}
-3. Raw Medical Report Text: ${reportText || "Extract from current PDF part."}
+CRITICAL GUARDRAIL (Zero-Data Policy):
+- IF no medical report text, MRI/X-ray analysis, or Age is provided, STOP IMMEDIATELY.
+- DO NOT give generic health advice.
 
-STRICT OPERATIONAL RULES:
-- DATA FUSION: Correlate the 'Prior Analysis' with the 'Raw Report Text'. If the report text is missing but the Prior Analysis is present, treat the Prior Analysis as the absolute truth.
-- AGE-SPECIFIC CALIBRATION: Adjust all health scores and nutrient ranges based on the patient's age (${age}). (e.g., Protein needs for a 20-year-old athlete vs. a 60-year-old with low kidney markers).
-- THE "WHY" FACTOR: For every meal and exercise, you MUST provide a 'clinicalMatch' or 'extra' note. Do not just suggest "Eggs"; suggest "Eggs - High Choline to support the liver markers found in your report."
-- SAFETY FIRST: If the report indicates high blood pressure, heart issues, or joint inflammation (X-ray/MRI insights), the workout MUST be labeled 'Recovery' or 'Low Impact'.
+Patient Age: ${age}.
 
-OUTPUT INSTRUCTIONS:
-You must return ONLY a structured JSON object that exactly matches the following TypeScript interface. No conversational text.
+Input Processing (ONLY IF DATA IS PROVIDED):
+- Data Validation: Cross-reference the Patient Age (${age}) with the clinical values in the uploaded documents.
+- Contextual Analysis: If an X-ray/MRI is present, prioritize injury prevention in the workout plan. If blood work is present, prioritize nutrient-dense meals for deficiencies.
 
-JSON STRUCTURE:
+Output Requirements:
+- Diet: Create a 7-day meal cycle. Highlight specific ingredients that target the "Red Flag" markers in the report.
+- Workout: List 3-5 specific exercises. For every exercise, explain WHY it was chosen based on the report (e.g., "Chosen to improve bone density due to low Vitamin D markers"). Put this explanation in the 'sub' or 'extra' fields.
+- Future Risk: Predict 2 potential health risks if current markers aren't improved within 6 months.
+
+Based on this data, generate a comprehensive 'Metabolic Recovery Protocol' in JSON format to populate a dynamic dashboard.
+
+You MUST return ONLY a raw JSON object string matching EXACTLY this type schema (no markdown, no \`\`\`json block, JUST the curly braces):
 {
-  "healthScore": number (0-100),
-  "summary": "A 2-sentence clinical summary of current metabolic state.",
+  "healthScore": number,
+  "date": "string (extraction date or today)",
+  "summary": "string summarizing overall findings dynamically",
   "nutrientLevels": [
-    { "name": "Vitamin D/Iron/etc", "value": number, "minRange": number, "maxRange": number, "status": "optimal"|"low"|"high" }
+    { "name": "string (e.g., Vitamin D)", "value": 0, "minRange": 0, "maxRange": 0, "status": "optimal" | "low" | "high" }
+  ],
+  "metrics": [
+    { "name": "string (e.g. Hemoglobin)", "value": "string (e.g. 14.2 g/dL)", "status": "string (e.g. Within Range, Low Threshold)", "condition": "optimal" | "low" | "high" }
+  ],
+  "gaps": [
+    { "name": "string", "percentage": number, "color": "#0b7a62" | "#c0dff8" }
+  ],
+  "causes": [
+    { "title": "string", "description": "string", "icon": "Utensils" | "Moon" }
   ],
   "risks": [
-    { "title": string, "type": "Moderate Priority"|"Preventative Focus", "description": string, "level": "high"|"low" }
+    { "title": "string", "type": "Moderate Priority" | "Preventative Focus", "description": "string", "level": "high" | "low" }
   ],
   "dietWorkout": {
-    "fitnessLevel": "Beginner"|"Intermediate"|"Advanced",
+    "fitnessLevel": "string",
     "dailyGoalKcal": number,
+    "summary": "string",
     "bioAge": number,
-    "bioAgeTrend": "e.g., -2.5 years",
-    "weeklyCalories": [ { "day": "Mon", "value": number, "active": boolean, "isFuture": boolean } ],
+    "bioAgeTrend": "string",
+    "weeklyCalories": [{ "day": "string", "value": 0, "active": true, "isFuture": true }],
     "meals": [
-      { "name": string, "tag": "Breakfast"|"Lunch"|"Dinner"|"Snack", "clinicalTag": "e.g., Anti-Inflammatory", "clinicalMatch": "Why this meal fixes a report marker", "cals": number, "carbs": number, "protein": number, "fat": number, "imageUrl": "" }
+      {
+         "name": "string",
+         "tag": "string",
+         "clinicalTag": "string",
+         "clinicalMatch": "string",
+         "cals": number,
+         "time": number,
+         "carbs": number,
+         "protein": number,
+         "fat": number,
+         "imageUrl": "string"
+      }
     ],
     "routine": {
-      "name": "e.g., Metabolic Reset Phase 1",
-      "duration": "e.g., 45 min",
-      "recoveryScore": "e.g., 85%",
-      "recoveryText": "Why this recovery score was given",
-      "exercises": [ { "num": "01", "title": string, "sub": "sets/reps", "extra": "Safety note based on report" } ]
+      "name": "string",
+      "duration": "string",
+      "recoveryScore": "string",
+      "recoveryText": "string",
+      "exercises": [
+        { "num": "string", "title": "string", "sub": "string", "extra": "string | null" }
+      ]
     },
     "compliance": [
-      { "name": "e.g., Morning Sunlight", "target": "15 mins", "icon": "Sun"|"Pill"|"Droplet"|"Utensils", "isSupplement": boolean }
+      { "name": "string", "target": "string", "icon": "string", "isSupplement": true }
     ],
-    "clinicalInsight": "One powerful, data-driven sentence to motivate the user."
+    "clinicalInsight": "string"
   }
-}
-`;
+}`; // End of JSON template string
 
-    const requestParts = fileParts ? [systemPrompt, fileParts] : [systemPrompt];
-    const result = await model.generateContent(requestParts);
+    const result = await model.generateContent([prompt, fileParts]);
     const responseText = result.response.text();
     
     // Clean up format if Gemini decides to still inject markdown code blocks
