@@ -53,7 +53,7 @@ An elite, AI-powered health monitoring and management platform. Aether-Health an
 
 ## 📂 Project Structure
 
-- \/frondend/app\: Core Next.js App Router pages and API routes (including \nalyze-report\ and \ssistant\ routes).
+- \/frondend/app\: Core Next.js App Router pages and API routes (including \analyze-report\ and \assistant\ routes).
 - \/frondend/components\: Reusable UI components like the \DailyTracker\, \HealthAssistantModal\, and navigation.
 - \/frondend/public\: Static assets.
 
